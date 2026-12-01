@@ -183,8 +183,8 @@ public class Huella {
             long c = chroma;
             terminado = true;
             r.huella = terminar(c);
-            if (r.huella == null || r.huella.isEmpty()) {
-                throw new Exception("La canción es muy corta o no pude calcular su huella");
+            if (r.huella != null && r.huella.isEmpty()) {
+                r.huella = null; // muy corto: se devuelve igual con su duración
             }
             return r;
         } finally {

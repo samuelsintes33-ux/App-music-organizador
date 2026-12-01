@@ -28,6 +28,12 @@ jobs:
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" "ndk;26.1.10909125" "cmake;3.22.1"
 
+      - name: Recordar la firma de la app (para poder actualizar sin desinstalar)
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: firma-debug-v1
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.5'
@@ -35,9 +41,12 @@ jobs:
       - name: Armar la estructura del proyecto
         run: |
           mkdir -p app/src/main/java/com/samuel/reconocedor app/src/main/cpp
+          mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
           mv app.gradle app/build.gradle
           mv AndroidManifest.xml app/src/main/AndroidManifest.xml
-          mv MainActivity.java Huella.java Buscador.java app/src/main/java/com/samuel/reconocedor/
+          mv MainActivity.java Huella.java Buscador.java Etiquetas.java Agrupar.java Organizador.java ServicioOrganizar.java app/src/main/java/com/samuel/reconocedor/
+          mv ic_fondo.xml ic_primer_plano.xml app/src/main/res/drawable/
+          mv ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/
           mv CMakeLists.txt huella_jni.cpp app/src/main/cpp/
 
       - name: Descargar Chromaprint (huella de audio)

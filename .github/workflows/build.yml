@@ -44,7 +44,7 @@ jobs:
           mkdir -p app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
           mv app.gradle app/build.gradle
           mv AndroidManifest.xml app/src/main/AndroidManifest.xml
-          mv MainActivity.java Huella.java Buscador.java Etiquetas.java Agrupar.java Organizador.java ServicioOrganizar.java app/src/main/java/com/samuel/reconocedor/
+          mv MainActivity.java Huella.java Buscador.java Etiquetas.java Agrupar.java Organizador.java ServicioOrganizar.java Actualizador.java app/src/main/java/com/samuel/reconocedor/
           mv ic_fondo.xml ic_primer_plano.xml app/src/main/res/drawable/
           mv ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/
           mv CMakeLists.txt huella_jni.cpp app/src/main/cpp/
@@ -55,8 +55,11 @@ jobs:
             || git clone --depth 1 https://github.com/acoustid/chromaprint.git app/src/main/cpp/chromaprint
           rm -rf app/src/main/cpp/chromaprint/.git
 
+      - name: Indicar el repositorio para las actualizaciones
+        run: sed -i 's|REPO_AQUI|${{ github.repository }}|' app/src/main/java/com/samuel/reconocedor/Actualizador.java
+
       - name: Compilar
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon -Pvcode=${{ github.run_number }}
 
       - uses: actions/upload-artifact@v4
         with:

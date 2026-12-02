@@ -42,6 +42,7 @@ public class Organizador {
         public int duracionSeg;
         public String artistaActual, tituloActual, albumActual;
         public Etiquetas.Datos datos; // null si no se reconoció
+        public boolean porTexto;     // reconocida por el nombre o las etiquetas, no por el audio
     }
 
     /** Sin internet o servicio ocupado: el archivo se queda donde está para reintentarlo luego. */
@@ -72,7 +73,7 @@ public class Organizador {
         public volatile String actual = "";
         public volatile String resumen = "";
         public volatile int total, hechos, reconocidas, propias, sinReconocer, audios,
-                duplicadas, errores, sinEtiqueta, agrupadas;
+                duplicadas, errores, sinEtiqueta, agrupadas, yaListas;
         public volatile byte[] portada;
         private final ArrayDeque<String> lineas = new ArrayDeque<>();
 
@@ -100,7 +101,7 @@ public class Organizador {
             actual = "";
             resumen = "";
             total = hechos = reconocidas = propias = sinReconocer = audios = 0;
-            duplicadas = errores = sinEtiqueta = agrupadas = 0;
+            duplicadas = errores = sinEtiqueta = agrupadas = yaListas = 0;
             portada = null;
             cancelar = false;
         }
@@ -263,6 +264,9 @@ public class Organizador {
             throw new IOException("No pude crear la carpeta " + dir.getName());
         }
         File destino = new File(dir, nombre);
+        if (destino.equals(origen)) {
+            return origen; // ya está donde debe
+        }
         if (destino.exists()) {
             if (mismoContenido(origen, destino)) {
                 File dup = carpeta(CARPETA_DUPLICADOS);
@@ -312,25 +316,49 @@ public class Organizador {
 
     // ------------------------------------------------------------------ proceso
 
-    private List<File> escanear() {
-        File[] todos = raiz.listFiles();
-        List<File> r = new ArrayList<>();
+    private void recorrer(File dir, List<File> r) {
+        File[] todos = dir.listFiles();
         if (todos == null) {
-            return r;
+            return;
         }
         for (File f : todos) {
-            if (!f.isFile() || f.getName().startsWith(".")) {
+            String n = f.getName();
+            if (n.startsWith(".")) {
                 continue;
             }
-            if (EXTENSIONES.contains(extension(f.getName()))) {
+            if (f.isDirectory()) {
+                if (dir.equals(raiz) && (n.equals(CARPETA_AUDIOS) || n.equals(CARPETA_DUPLICADOS))) {
+                    continue;
+                }
+                recorrer(f, r);
+            } else if (f.isFile() && EXTENSIONES.contains(extension(n))) {
                 r.add(f);
             }
         }
-        Collections.sort(r, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
-        if (limite > 0 && r.size() > limite) {
-            r = new ArrayList<>(r.subList(0, limite));
-        }
+    }
+
+    private List<File> escanear() {
+        List<File> r = new ArrayList<>();
+        recorrer(raiz, r);
+        Collections.sort(r, (x, y) -> x.getName().compareToIgnoreCase(y.getName()));
         return r;
+    }
+
+    /** Borra las carpetas que quedaron vacías (nunca la carpeta elegida). */
+    private void quitarCarpetasVacias(File dir) {
+        File[] hijos = dir.listFiles();
+        if (hijos == null) {
+            return;
+        }
+        for (File h : hijos) {
+            if (h.isDirectory() && !h.getName().startsWith(".")) {
+                quitarCarpetasVacias(h);
+                String[] resto = h.list();
+                if (resto != null && resto.length == 0) {
+                    h.delete();
+                }
+            }
+        }
     }
 
     public void ejecutar() {
@@ -360,11 +388,22 @@ public class Organizador {
 
             int fallosSeguidos = 0;
             String motivoFin = null;
+            int procesadas = 0;
             for (File f : lista) {
                 if (est.cancelar) {
                     motivoFin = "Detenido por ti.";
                     break;
                 }
+                // Las que ya se reconocieron antes (llevan su marca de MusicBrainz) se saltan
+                if (!f.getParentFile().equals(raiz) && Etiquetas.yaReconocida(f)) {
+                    est.yaListas++;
+                    est.hechos++;
+                    continue;
+                }
+                if (limite > 0 && procesadas >= limite) {
+                    break;
+                }
+                procesadas++;
                 est.fase = "Reconociendo canciones…";
                 est.actual = f.getName();
                 try {
@@ -399,18 +438,11 @@ public class Organizador {
                 est.hechos++;
             }
 
-            if (motivoFin == null || motivoFin.startsWith("Detenido")) {
-                if (!est.cancelar) {
-                    est.fase = "Agrupando lo que no se reconoció…";
-                    est.actual = "";
-                    try {
-                        agruparSinReconocer();
-                    } catch (Exception e) {
-                        est.log("No pude agrupar por parecido: " + e.getMessage());
-                    }
-                }
+            try {
+                quitarCarpetasVacias(raiz);
+            } catch (Exception ignorada) {
             }
-            est.resumen = motivoFin != null ? motivoFin : "Terminé.";
+            est.resumen = motivoFin != null ? motivoFin : "Terminé. Revisa la carpeta «" + CARPETA_SIN_RECONOCER + "».";
         } finally {
             guardarRegistro();
             est.fase = est.cancelar ? "Detenido" : "Terminado";
@@ -459,9 +491,10 @@ public class Organizador {
             File dest = mover(f, new File(raiz, dirArtista), nuevo);
             est.reconocidas++;
             est.portada = d.portada;
-            est.log("✓ " + d.artista + " — " + d.titulo + " (" + Math.round(d.puntaje * 100) + " %)");
+            est.log("✓ " + d.artista + " — " + d.titulo + (a.porTexto ? " (por nombre)" : " (" + Math.round(d.puntaje * 100) + " %)"));
             anotar("reconocida", nombre, dest, d.artista, d.titulo, d.album,
-                    "coincidencia " + Math.round(d.puntaje * 100) + " %" + (nota.isEmpty() ? "" : "; " + nota));
+                    (a.porTexto ? "por nombre/etiquetas " : "coincidencia ") + Math.round(d.puntaje * 100) + " %"
+                            + (nota.isEmpty() ? "" : "; " + nota));
             return;
         }
 
@@ -473,92 +506,10 @@ public class Organizador {
             return;
         }
 
-        if (artistaValido(a.artistaActual)) {
-            String dirArtista = carpetaDeArtista(a.artistaActual);
-            File dest = mover(f, new File(raiz, dirArtista), nombre);
-            est.propias++;
-            est.log("Sin coincidencia, usé su artista: " + a.artistaActual + " — " + nombre);
-            anotar("etiquetas propias", nombre, dest, a.artistaActual, a.tituloActual, a.albumActual,
-                    "no se reconoció por audio");
-            return;
-        }
-
         File dest = mover(f, carpeta(CARPETA_SIN_RECONOCER), nombre);
         est.sinReconocer++;
         est.log("? Sin reconocer: " + nombre);
-        anotar("sin reconocer", nombre, dest, null, null, null, "");
-    }
-
-    // ------------------------------------------------------ agrupar sin reconocer
-
-    private void agruparSinReconocer() throws IOException {
-        File dir = carpeta(CARPETA_SIN_RECONOCER);
-        if (!dir.isDirectory()) {
-            return;
-        }
-        File[] contenido = dir.listFiles();
-        if (contenido == null) {
-            return;
-        }
-        List<File> sueltos = new ArrayList<>();
-        List<File> grupos = new ArrayList<>();
-        for (File f : contenido) {
-            if (f.isDirectory()) {
-                grupos.add(f);
-            } else if (f.isFile() && !f.getName().startsWith(".")
-                    && EXTENSIONES.contains(extension(f.getName()))) {
-                sueltos.add(f);
-            }
-        }
-        Collections.sort(sueltos, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
-
-        // 1) Los que encajan en un grupo que ya existe
-        List<File> restantes = new ArrayList<>();
-        for (File f : sueltos) {
-            File elegido = null;
-            for (File g : grupos) {
-                if (Agrupar.encaja(sinExtension(f.getName()), g.getName())) {
-                    elegido = g;
-                    break;
-                }
-            }
-            if (elegido != null) {
-                mover(f, elegido, f.getName());
-                est.agrupadas++;
-                anotar("agrupada", f.getName(), new File(elegido, f.getName()), null, null, null, elegido.getName());
-            } else {
-                restantes.add(f);
-            }
-        }
-
-        // 2) Grupos nuevos entre los que quedan
-        List<String> nombres = new ArrayList<>();
-        for (File f : restantes) {
-            nombres.add(sinExtension(f.getName()));
-        }
-        for (Agrupar.Grupo g : Agrupar.agrupar(nombres)) {
-            String nombreGrupo = limpiarNombre(g.nombre, 60);
-            File dirGrupo = null;
-            File[] actuales = dir.listFiles();
-            if (actuales != null) {
-                for (File c : actuales) {
-                    if (c.isDirectory() && Agrupar.normalizar(c.getName()).equals(Agrupar.normalizar(nombreGrupo))) {
-                        dirGrupo = c;
-                        break;
-                    }
-                }
-            }
-            if (dirGrupo == null) {
-                dirGrupo = new File(dir, nombreGrupo);
-            }
-            for (int idx : g.indices) {
-                File f = restantes.get(idx);
-                mover(f, dirGrupo, f.getName());
-                est.agrupadas++;
-                anotar("agrupada", f.getName(), new File(dirGrupo, f.getName()), null, null, null, dirGrupo.getName());
-            }
-            est.log("Agrupé " + g.indices.size() + " archivos parecidos en «" + dirGrupo.getName() + "»");
-        }
+        anotar("sin reconocer", nombre, dest, a.artistaActual, a.tituloActual, a.albumActual, "");
     }
 
     // ------------------------------------------------------------------ registro

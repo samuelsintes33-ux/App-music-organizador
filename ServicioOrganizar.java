@@ -121,6 +121,14 @@ public class ServicioOrganizar extends Service {
                     if (h.huella != null) {
                         a.datos = buscador.buscar(h.duracionSeg, h.huella);
                     }
+                    // Si el audio no se reconoció, pruebo con el texto: etiquetas y nombre del archivo
+                    if (a.datos == null && h.duracionSeg >= 40) {
+                        String n = f.getName();
+                        int punto = n.lastIndexOf('.');
+                        a.datos = buscador.buscarPorTexto(h.duracionSeg, h.titulo, h.artista,
+                                punto > 0 ? n.substring(0, punto) : n);
+                        a.porTexto = a.datos != null;
+                    }
                     return a;
                 }
             };

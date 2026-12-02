@@ -18,6 +18,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
+import android.content.pm.PackageInfo;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -48,13 +49,15 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private final Handler ui = new Handler(Looper.getMainLooper());
 
-    private TextView tvError, tvCarpeta, tvPermiso, tvFase, tvActual, tvContadores, tvLog, tvResumen;
+    private TextView tvAct, tvError, tvCarpeta, tvPermiso, tvFase, tvActual, tvContadores, tvLog, tvResumen;
     private EditText etClave, etUsuario, etLimite;
-    private Button btnIniciar, btnDetener, btnPermiso;
+    private Button btnAct, btnIniciar, btnDetener, btnPermiso;
     private ProgressBar barra;
     private ImageView ivPortada;
     private LinearLayout panelProgreso;
     private byte[] portadaMostrada;
+    private Actualizador.Info nueva;
+    private boolean ocupadoAct;
 
     private final Runnable refresco = new Runnable() {
         @Override
@@ -177,6 +180,15 @@ public class MainActivity extends Activity {
         cab.addView(tit);
         raiz.addView(cab);
 
+        // Actualización
+        LinearLayout ca = tarjeta(raiz, "Actualización");
+        tvAct = texto("", 14, TEXTO, false);
+        tvAct.setPadding(0, dp(8), 0, 0);
+        ca.addView(tvAct);
+        btnAct = boton("Buscar actualización", false, v -> accionActualizar());
+        ca.addView(btnAct);
+        tvAct.setText("Versión instalada: " + versionInstalada());
+
         // 1. Carpeta
         LinearLayout c1 = tarjeta(raiz, "1 · Carpeta con tu música");
         tvCarpeta = texto("", 15, TEXTO, false);
@@ -262,6 +274,97 @@ public class MainActivity extends Activity {
 
         pedirNotificaciones();
         actualizar();
+        buscarActualizacion();
+    }
+
+    // -------------------------------------------------------------- actualización
+
+    private long codigoInstalado() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return pi.getLongVersionCode();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private String versionInstalada() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    private void buscarActualizacion() {
+        if (!Actualizador.configurado() || ocupadoAct) {
+            return;
+        }
+        ocupadoAct = true;
+        btnAct.setEnabled(false);
+        tvAct.setText("Versión instalada: " + versionInstalada() + "\nBuscando actualización…");
+        new Thread(() -> {
+            String msg;
+            Actualizador.Info i = null;
+            try {
+                i = Actualizador.ultima();
+                if (i != null && i.numero > codigoInstalado()) {
+                    msg = "Hay una versión nueva disponible (" + i.numero + ").";
+                } else {
+                    i = null;
+                    msg = "Ya tienes la última versión.";
+                }
+            } catch (Exception e) {
+                i = null;
+                msg = "No pude buscar actualizaciones (¿hay internet?).";
+            }
+            final Actualizador.Info fi = i;
+            final String fm = msg;
+            runOnUiThread(() -> {
+                nueva = fi;
+                ocupadoAct = false;
+                btnAct.setEnabled(true);
+                btnAct.setText(fi != null ? "Descargar e instalar" : "Buscar actualización");
+                tvAct.setText("Versión instalada: " + versionInstalada() + "\n" + fm);
+            });
+        }).start();
+    }
+
+    private void accionActualizar() {
+        if (nueva == null) {
+            buscarActualizacion();
+            return;
+        }
+        if (ServicioOrganizar.ESTADO.corriendo) {
+            tvAct.setText("Espera a que termine de organizar o detenlo antes de actualizar.");
+            return;
+        }
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            tvAct.setText("Activa \"Permitir instalar apps de esta fuente\" para Reconocedor y vuelve a tocar el botón.");
+            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName())));
+            return;
+        }
+        final Actualizador.Info i = nueva;
+        ocupadoAct = true;
+        btnAct.setEnabled(false);
+        new Thread(() -> {
+            try {
+                Actualizador.instalar(this, i, p -> runOnUiThread(
+                        () -> tvAct.setText("Descargando… " + p + " %")));
+                runOnUiThread(() -> {
+                    tvAct.setText("Descargada. Android te pedirá confirmar la instalación.");
+                    ocupadoAct = false;
+                    btnAct.setEnabled(true);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    tvAct.setText("No pude actualizar: " + e.getMessage());
+                    ocupadoAct = false;
+                    btnAct.setEnabled(true);
+                });
+            }
+        }).start();
     }
 
     @Override
@@ -415,10 +518,9 @@ public class MainActivity extends Activity {
                     + (e.actual.isEmpty() ? "" : " · " + e.actual) : e.actual);
             tvContadores.setText(
                     "Reconocidas: " + e.reconocidas + "\n"
-                            + "Ya etiquetadas: " + e.propias + "\n"
+                            + "Ya estaban listas (saltadas): " + e.yaListas + "\n"
                             + "Audios y grabaciones: " + e.audios + "\n"
                             + "Sin reconocer: " + e.sinReconocer + "\n"
-                            + "Agrupadas por nombre: " + e.agrupadas + "\n"
                             + "Pendientes o con error: " + e.errores);
             tvResumen.setText(e.resumen);
             byte[] p = e.portada;

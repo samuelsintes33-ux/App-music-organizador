@@ -55,6 +55,59 @@ public class Etiquetas {
     //  Utilidades
     // =====================================================================
 
+    /** Indica si el archivo ya lleva la marca de MusicBrainz que escribe esta app (ya se reconoció). */
+    public static boolean yaReconocida(File f) {
+        String nombre = f.getName();
+        String ext = nombre.substring(nombre.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
+            long len = r.length();
+            if (ext.equals("mp3")) {
+                if (len < 10) {
+                    return false;
+                }
+                byte[] cab = new byte[10];
+                r.readFully(cab);
+                if (cab[0] != 'I' || cab[1] != 'D' || cab[2] != '3') {
+                    return false;
+                }
+                long tam = Math.min(10L + sincro(cab, 6), 16L << 20);
+                byte[] b = new byte[(int) Math.min(tam, len) - 10];
+                r.readFully(b);
+                return contiene(b, "http://musicbrainz.org\0");
+            }
+            if (admite(ext)) {
+                int ventana = (int) Math.min(len, 3L << 20);
+                byte[] b = new byte[ventana];
+                r.readFully(b);
+                if (contiene(b, "MusicBrainz Track Id")) {
+                    return true;
+                }
+                if (len > ventana) {
+                    r.seek(len - ventana);
+                    r.readFully(b);
+                    return contiene(b, "MusicBrainz Track Id");
+                }
+            }
+        } catch (Exception ex) {
+            return false;
+        }
+        return false;
+    }
+
+    private static boolean contiene(byte[] b, String texto) {
+        byte[] t = texto.getBytes(StandardCharsets.ISO_8859_1);
+        outer:
+        for (int i = 0; i + t.length <= b.length; i++) {
+            for (int j = 0; j < t.length; j++) {
+                if (b[i + j] != t[j]) {
+                    continue outer;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
     private static int sincro(byte[] b, int o) {
         return ((b[o] & 0x7F) << 21) | ((b[o + 1] & 0x7F) << 14) | ((b[o + 2] & 0x7F) << 7) | (b[o + 3] & 0x7F);
     }

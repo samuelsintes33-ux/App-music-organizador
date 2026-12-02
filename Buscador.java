@@ -527,11 +527,16 @@ public class Buscador {
             return null;
         }
 
+        return completar(s(rec, "id"), s(rec, "title").trim(), rec.optJSONArray("artists"), mejorPuntaje);
+    }
+
+    /** Con la grabación ya elegida, busca álbum, año, pista y portada. */
+    private Etiquetas.Datos completar(String id, String titulo, JSONArray artistas, double puntaje)
+            throws Exception {
         Etiquetas.Datos d = new Etiquetas.Datos();
-        d.puntaje = mejorPuntaje;
-        d.recordingId = s(rec, "id");
-        d.titulo = s(rec, "title").trim();
-        JSONArray artistas = rec.optJSONArray("artists");
+        d.puntaje = puntaje;
+        d.recordingId = id;
+        d.titulo = titulo;
         d.artista = unirArtistas(artistas);
         d.artistaPrincipal = primerArtista(artistas);
         if (!hay(d.artista) || !hay(d.artistaPrincipal)) {
@@ -579,5 +584,147 @@ public class Buscador {
             d.portadaMime = tipoImagen(img);
         }
         return d;
+    }
+
+    // ------------------------------------------------------- búsqueda por texto
+
+    /** Quita paréntesis, corchetes y "feat..." y normaliza, para comparar títulos. */
+    static String clave(String t) {
+        if (t == null) {
+            return "";
+        }
+        String x = t.replaceAll("\\s*[\\(\\[][^\\)\\]]*[\\)\\]]", " ")
+                .replaceAll("(?i)\\s+(feat|ft|featuring)\\.?\\s+.*$", "");
+        return Agrupar.normalizar(x);
+    }
+
+    private static String sinAdornos(String t) {
+        return t.replaceAll("\\s*[\\(\\[][^\\)\\]]*[\\)\\]]", " ")
+                .replaceAll("(?i)\\s+(feat|ft|featuring)\\.?\\s+.*$", "")
+                .replaceAll("\\s+", " ").trim();
+    }
+
+    /** Pares {título, artista (o null)} que se pueden sacar de las etiquetas y del nombre del archivo. */
+    static java.util.List<String[]> candidatos(String titulo, String artista, String nombreArchivo) {
+        java.util.List<String[]> r = new java.util.ArrayList<>();
+        java.util.Set<String> vistos = new java.util.HashSet<>();
+        if (hay(titulo) && !Agrupar.normalizar(titulo).matches("track \\d+|pista \\d+|audio|unknown|desconocido")) {
+            String a = Organizador.artistaValido(artista) ? artista.trim() : null;
+            agregar(r, vistos, titulo.trim(), a);
+        }
+        if (hay(nombreArchivo)) {
+            String n = Agrupar.limpiarTitulo(nombreArchivo).replace('_', ' ')
+                    .replaceAll("^\\s*\\d{1,3}\\s*[-._)]\\s*", "")
+                    .replaceAll("^\\d{1,3}\\s+", "").trim();
+            String[] p = n.split("\\s+[-–—]\\s+");
+            if (p.length == 2 && hay(p[0]) && hay(p[1])) {
+                agregar(r, vistos, p[1].trim(), p[0].trim());
+                agregar(r, vistos, p[0].trim(), p[1].trim());
+            } else if (p.length == 1 && hay(n)) {
+                agregar(r, vistos, n, null);
+            }
+        }
+        return r;
+    }
+
+    private static void agregar(java.util.List<String[]> r, java.util.Set<String> vistos, String t, String a) {
+        String limpio = sinAdornos(t);
+        if (limpio.length() < 2) {
+            return;
+        }
+        String k = clave(limpio) + "|" + (a == null ? "" : clave(a));
+        if (vistos.add(k)) {
+            r.add(new String[]{limpio, a});
+        }
+    }
+
+    private static String escapar(String s) {
+        return s.replace("\\", " ").replace("\"", " ");
+    }
+
+    /**
+     * Elige, entre los resultados de MusicBrainz, una grabación que coincida de verdad:
+     * mismo título, mismo artista (si se conoce) y duración parecida. Si hay duda, devuelve null.
+     */
+    static JSONObject elegirPorTexto(JSONArray lista, String titulo, String artista, int duracion) {
+        if (lista == null) {
+            return null;
+        }
+        String kt = clave(titulo);
+        String ka = artista == null ? null : clave(artista);
+        JSONObject elegido = null;
+        java.util.Set<String> artistasVistos = new java.util.HashSet<>();
+        for (int i = 0; i < lista.length(); i++) {
+            JSONObject o = lista.optJSONObject(i);
+            if (o == null || !hay(s(o, "id")) || !hay(s(o, "title"))) {
+                continue;
+            }
+            if (o.optInt("score", 0) < 90 || !clave(s(o, "title")).equals(kt)) {
+                continue;
+            }
+            JSONArray cred = o.optJSONArray("artist-credit");
+            String principal = primerArtista(cred);
+            if (!hay(principal)) {
+                continue;
+            }
+            if (ka != null) {
+                boolean coincide = false;
+                for (int k = 0; cred != null && k < cred.length(); k++) {
+                    JSONObject c = cred.optJSONObject(k);
+                    String n = c == null ? null : (hay(s(c, "name")) ? s(c, "name") : s(c.optJSONObject("artist"), "name"));
+                    if (hay(n) && clave(n).equals(ka)) {
+                        coincide = true;
+                    }
+                }
+                if (!coincide) {
+                    continue;
+                }
+            }
+            int largo = o.optInt("length", 0);
+            boolean duracionOk = largo > 0 && Math.abs(largo / 1000.0 - duracion) <= 7;
+            if (largo > 0 && !duracionOk) {
+                continue;
+            }
+            if (ka == null && !duracionOk) {
+                continue; // solo el título no basta si no se puede comprobar la duración
+            }
+            artistasVistos.add(clave(principal));
+            if (elegido == null) {
+                elegido = o;
+            }
+        }
+        if (elegido != null && ka == null && artistasVistos.size() > 1) {
+            return null; // el título lo tienen artistas distintos: no adivino
+        }
+        return elegido;
+    }
+
+    /** Intenta reconocer una canción por su texto (etiquetas o nombre del archivo). null si no hay certeza. */
+    public Etiquetas.Datos buscarPorTexto(int duracion, String titulo, String artista, String nombreArchivo)
+            throws Exception {
+        if (duracion <= 0) {
+            return null;
+        }
+        for (String[] par : candidatos(titulo, artista, nombreArchivo)) {
+            String q = "recording:\"" + escapar(par[0]) + "\"";
+            if (par[1] != null) {
+                q += " AND artist:\"" + escapar(par[1]) + "\"";
+            }
+            String texto = mb("https://musicbrainz.org/ws/2/recording?query=" + enc(q) + "&limit=15&fmt=json");
+            if (texto == null) {
+                continue;
+            }
+            JSONObject rec = elegirPorTexto(new JSONObject(texto).optJSONArray("recordings"),
+                    par[0], par[1], duracion);
+            if (rec != null) {
+                JSONArray cred = rec.optJSONArray("artist-credit");
+                if (!hay(unirArtistas(cred))) {
+                    continue;
+                }
+                return completar(s(rec, "id"), s(rec, "title").trim(), cred,
+                        rec.optInt("score", 90) / 100.0);
+            }
+        }
+        return null;
     }
 }

@@ -609,22 +609,65 @@ public class Buscador {
         java.util.List<String[]> r = new java.util.ArrayList<>();
         java.util.Set<String> vistos = new java.util.HashSet<>();
         if (hay(titulo) && !Agrupar.normalizar(titulo).matches("track \\d+|pista \\d+|audio|unknown|desconocido")) {
-            String a = Organizador.artistaValido(artista) ? artista.trim() : null;
-            agregar(r, vistos, titulo.trim(), a);
+            String art = Organizador.artistaValido(artista) ? artista.trim() : null;
+            agregar(r, vistos, titulo.trim(), art);
         }
         if (hay(nombreArchivo)) {
-            String n = Agrupar.limpiarTitulo(nombreArchivo).replace('_', ' ')
-                    .replaceAll("^\\s*\\d{1,3}\\s*[-._)]\\s*", "")
-                    .replaceAll("^\\d{1,3}\\s+", "").trim();
-            String[] p = n.split("\\s+[-–—]\\s+");
+            String n = limpiarNombreArchivo(nombreArchivo);
+            String[] p = n.split("\\s+-\\s+");
             if (p.length == 2 && hay(p[0]) && hay(p[1])) {
-                agregar(r, vistos, p[1].trim(), p[0].trim());
-                agregar(r, vistos, p[0].trim(), p[1].trim());
+                for (int orden = 0; orden < 2; orden++) {
+                    String t = orden == 0 ? p[1].trim() : p[0].trim();
+                    String art = orden == 0 ? p[0].trim() : p[1].trim();
+                    agregar(r, vistos, t, art);
+                    String primero = primerArtistaTexto(art);
+                    if (!primero.equalsIgnoreCase(art)) {
+                        agregar(r, vistos, t, primero);
+                    }
+                }
             } else if (p.length == 1 && hay(n)) {
                 agregar(r, vistos, n, null);
             }
         }
         return r;
+    }
+
+    /**
+     * Deja un nombre de archivo (sin extensión) solo con artista y título: quita guiones bajos,
+     * @usuarios, páginas web, paréntesis, corchetes, tiempos, "kbps", "Video Lyric", números de pista...
+     */
+    public static String limpiarNombreArchivo(String original) {
+        if (original == null) {
+            return "";
+        }
+        String t = original.replace('_', ' ');
+        t = t.replaceAll("[\\(\\[\\{][^\\)\\]\\}]*[\\)\\]\\}]", " ");
+        t = t.replaceAll("(?<![\\p{L}\\p{N}])@[\\p{L}\\p{N}_.]+", " ");
+        t = t.replaceAll("(?<=\\p{L})@", "a").replace("@", " ");
+        t = t.replaceAll("(?i)(?<![\\p{L}\\p{N}])(www\\.)?[\\p{L}\\p{N}-]+\\.(net|com|org|info|co|es|mx|cc|me|fm|ws|biz|tv|us|ru)(?![\\p{L}\\p{N}])", " ");
+        t = t.replaceAll("\\s+\\d{2}[\\s:.-]+\\d{2}[\\s:.-]+\\d{2}(?:[\\s:.-]+\\d{2}){0,4}\\s*$", " ");
+        t = t.replaceAll("(?i)(?<![\\p{L}\\p{N}])\\d{2,3}\\s*kbps(?![\\p{L}\\p{N}])", " ");
+        t = t.replaceAll("(?i)(?<![\\p{L}\\p{N}])(video lyrics?|lyrics? video|video oficial|official video|official music video|official audio|audio oficial|videoclip|lyrics|hd|hq|descargar)(?![\\p{L}\\p{N}])", " ");
+        t = t.replaceAll("[–—]", "-");
+        t = t.replaceAll("^\\s*(?:\\d{2,3}\\s*[-.)]+\\s*|0\\d\\s+|\\d{1,2}\\s*[-.)]\\s*)", "");
+        t = t.replaceAll("\\s+", " ").trim();
+        t = t.replaceAll("^[\\s.\\-]+|[\\s.\\-]+$", "");
+        t = t.replaceAll("\\s*-\\s*(-\\s*)+", " - ").replaceAll("\\s+", " ").trim();
+        return t.isEmpty() ? original.trim() : t;
+    }
+
+    /** "Wisin ft Juan Magan" → "Wisin"; "Alerta Roja & Dj Yanko" → "Alerta Roja". */
+    static String primerArtistaTexto(String artistas) {
+        if (artistas == null) {
+            return "";
+        }
+        String[] partes = artistas.trim().split("(?i)\\s+(?:ft\\.?|feat\\.?|featuring|con|with|x)\\s+|\\s*[&,]\\s*|\\s+y\\s+|\\s+and\\s+");
+        for (String p : partes) {
+            if (hay(p)) {
+                return p.trim();
+            }
+        }
+        return artistas.trim();
     }
 
     private static void agregar(java.util.List<String[]> r, java.util.Set<String> vistos, String t, String a) {
@@ -724,6 +767,63 @@ public class Buscador {
                 return completar(s(rec, "id"), s(rec, "title").trim(), cred,
                         rec.optInt("score", 90) / 100.0);
             }
+        }
+        return null;
+    }
+
+    /**
+     * Intento más amplio: busca con las palabras del nombre y solo acepta si el título y el artista
+     * que devuelve MusicBrainz aparecen completos en el nombre del archivo y la duración coincide.
+     */
+    public Etiquetas.Datos buscarPorTextoAmplio(int duracion, String nombreArchivo) throws Exception {
+        if (duracion <= 0 || !hay(nombreArchivo)) {
+            return null;
+        }
+        String limpio = Agrupar.normalizar(limpiarNombreArchivo(nombreArchivo));
+        java.util.LinkedHashSet<String> palabras = new java.util.LinkedHashSet<>();
+        for (String w : limpio.split(" ")) {
+            if (w.length() >= 2 && palabras.size() < 10) {
+                palabras.add(w);
+            }
+        }
+        if (palabras.size() < 2) {
+            return null;
+        }
+        String grupo = String.join(" ", palabras);
+        String q = "recording:(" + grupo + ") AND artist:(" + grupo + ")";
+        String texto = mb("https://musicbrainz.org/ws/2/recording?query=" + enc(q) + "&limit=25&fmt=json");
+        if (texto == null) {
+            return null;
+        }
+        JSONArray lista = new JSONObject(texto).optJSONArray("recordings");
+        String relleno = " " + limpio + " ";
+        for (int i = 0; lista != null && i < lista.length(); i++) {
+            JSONObject o = lista.optJSONObject(i);
+            if (o == null || !hay(s(o, "id")) || !hay(s(o, "title"))) {
+                continue;
+            }
+            String kt = clave(s(o, "title"));
+            if (kt.length() < 3 || !relleno.contains(" " + kt + " ")) {
+                continue;
+            }
+            int largo = o.optInt("length", 0);
+            if (largo <= 0 || Math.abs(largo / 1000.0 - duracion) > 7) {
+                continue;
+            }
+            JSONArray cred = o.optJSONArray("artist-credit");
+            boolean artistaEnNombre = false;
+            for (int k = 0; cred != null && k < cred.length(); k++) {
+                JSONObject c = cred.optJSONObject(k);
+                String n = c == null ? null : (hay(s(c, "name")) ? s(c, "name") : s(c.optJSONObject("artist"), "name"));
+                String kn = clave(n);
+                if (kn.length() >= 2 && !kn.equals(kt) && relleno.contains(" " + kn + " ")) {
+                    artistaEnNombre = true;
+                }
+            }
+            if (!artistaEnNombre || !hay(unirArtistas(cred))) {
+                continue;
+            }
+            return completar(s(o, "id"), s(o, "title").trim(), cred, Math.min(0.9, o.optInt("score", 80) / 100.0));
         }
         return null;
     }

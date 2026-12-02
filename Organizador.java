@@ -36,6 +36,11 @@ public class Organizador {
     public interface Motor {
         /** Analiza un archivo. Lanza ErrorTemporal, ErrorArchivo o ErrorFatal si no puede. */
         Analisis analizar(File archivo) throws Exception;
+
+        /** Segundo intento, solo con el texto del nombre ya limpio. Devuelve null si no se puede. */
+        default Analisis analizarTexto(File archivo) throws Exception {
+            return null;
+        }
     }
 
     public static class Analisis {
@@ -73,7 +78,7 @@ public class Organizador {
         public volatile String actual = "";
         public volatile String resumen = "";
         public volatile int total, hechos, reconocidas, propias, sinReconocer, audios,
-                duplicadas, errores, sinEtiqueta, agrupadas, yaListas;
+                duplicadas, errores, sinEtiqueta, agrupadas, yaListas, limpiadas;
         public volatile byte[] portada;
         private final ArrayDeque<String> lineas = new ArrayDeque<>();
 
@@ -101,7 +106,7 @@ public class Organizador {
             actual = "";
             resumen = "";
             total = hechos = reconocidas = propias = sinReconocer = audios = 0;
-            duplicadas = errores = sinEtiqueta = agrupadas = yaListas = 0;
+            duplicadas = errores = sinEtiqueta = agrupadas = yaListas = limpiadas = 0;
             portada = null;
             cancelar = false;
         }
@@ -438,6 +443,13 @@ public class Organizador {
                 est.hechos++;
             }
 
+            if (!est.cancelar && (motivoFin == null)) {
+                try {
+                    limpiarYReintentar();
+                } catch (Exception e) {
+                    est.log("No pude limpiar nombres: " + e.getMessage());
+                }
+            }
             try {
                 quitarCarpetasVacias(raiz);
             } catch (Exception ignorada) {
@@ -451,21 +463,9 @@ public class Organizador {
         }
     }
 
-    private void procesar(File f) throws Exception {
-        String nombre = f.getName();
-        String ext = extension(nombre);
-
-        if (esGrabacion(nombre, ext)) {
-            File dest = mover(f, carpeta(CARPETA_AUDIOS), nombre);
-            est.audios++;
-            est.log("Audio/grabación: " + nombre);
-            anotar("audio", nombre, dest, null, null, null, "por nombre o formato");
-            return;
-        }
-
-        Analisis a = motor.analizar(f);
+    /** Si el análisis trae datos suficientes: escribe etiquetas, mueve a la carpeta del artista y devuelve true. */
+    private boolean aplicarReconocida(File f, String nombre, String ext, Analisis a) throws Exception {
         Etiquetas.Datos d = a.datos;
-
         if (d != null && hay(d.titulo) && (hay(d.artistaPrincipal) || hay(d.artista))) {
             if (!hay(d.artistaPrincipal)) {
                 d.artistaPrincipal = d.artista;
@@ -495,6 +495,95 @@ public class Organizador {
             anotar("reconocida", nombre, dest, d.artista, d.titulo, d.album,
                     (a.porTexto ? "por nombre/etiquetas " : "coincidencia ") + Math.round(d.puntaje * 100) + " %"
                             + (nota.isEmpty() ? "" : "; " + nota));
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Última pasada: a lo que sigue sin reconocer le limpia el nombre (sin guiones bajos, @, webs,
+     * paréntesis...) y lo intenta de nuevo con ese texto.
+     */
+    private void limpiarYReintentar() throws Exception {
+        File dir = carpeta(CARPETA_SIN_RECONOCER);
+        File[] contenido = dir.listFiles();
+        if (contenido == null) {
+            return;
+        }
+        List<File> lista = new ArrayList<>();
+        for (File f : contenido) {
+            if (f.isFile() && !f.getName().startsWith(".") && EXTENSIONES.contains(extension(f.getName()))) {
+                lista.add(f);
+            }
+        }
+        if (lista.isEmpty()) {
+            return;
+        }
+        Collections.sort(lista, (x, y) -> x.getName().compareToIgnoreCase(y.getName()));
+        est.fase = "Limpiando nombres y reintentando…";
+        est.total = lista.size();
+        est.hechos = 0;
+        int intentos = 0;
+        int seguidosTemporales = 0;
+        for (File f : lista) {
+            if (est.cancelar) {
+                return;
+            }
+            if (limite > 0 && intentos >= limite) {
+                return;
+            }
+            intentos++;
+            est.actual = f.getName();
+            File actual = f;
+            String ext = extension(f.getName());
+            String original = f.getName();
+            String limpio = limpiarNombre(Buscador.limpiarNombreArchivo(sinExtension(original)), 120);
+            if (!limpio.equalsIgnoreCase("Desconocido") && !(limpio + "." + ext).equals(original)) {
+                try {
+                    File nuevo = nombreLibre(dir, limpio + "." + ext);
+                    moverArchivo(f, nuevo);
+                    actual = nuevo;
+                    est.limpiadas++;
+                    anotar("nombre limpiado", original, nuevo, null, null, null, "");
+                } catch (Exception e) {
+                    est.log("No pude renombrar " + original + ": " + e.getMessage());
+                }
+            }
+            try {
+                Analisis a = motor.analizarTexto(actual);
+                if (a != null && a.duracionSeg >= DURACION_MINIMA_CANCION && aplicarReconocida(actual, original, ext, a)) {
+                    est.sinReconocer = Math.max(0, est.sinReconocer - 1);
+                }
+                seguidosTemporales = 0;
+            } catch (ErrorFatal e) {
+                est.log("⛔ " + e.getMessage());
+                return;
+            } catch (ErrorTemporal e) {
+                if (++seguidosTemporales >= 5) {
+                    est.log("Dejo de reintentar: " + e.getMessage());
+                    return;
+                }
+            } catch (Exception e) {
+                est.log("Error con " + actual.getName() + ": " + e.getMessage());
+            }
+            est.hechos++;
+        }
+    }
+
+    private void procesar(File f) throws Exception {
+        String nombre = f.getName();
+        String ext = extension(nombre);
+
+        if (esGrabacion(nombre, ext)) {
+            File dest = mover(f, carpeta(CARPETA_AUDIOS), nombre);
+            est.audios++;
+            est.log("Audio/grabación: " + nombre);
+            anotar("audio", nombre, dest, null, null, null, "por nombre o formato");
+            return;
+        }
+
+        Analisis a = motor.analizar(f);
+        if (aplicarReconocida(f, nombre, ext, a)) {
             return;
         }
 

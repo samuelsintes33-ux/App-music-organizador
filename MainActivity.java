@@ -521,6 +521,7 @@ public class MainActivity extends Activity {
                             + "Ya estaban listas (saltadas): " + e.yaListas + "\n"
                             + "Audios y grabaciones: " + e.audios + "\n"
                             + "Sin reconocer: " + e.sinReconocer + "\n"
+                            + "Nombres limpiados: " + e.limpiadas + "\n"
                             + "Pendientes o con error: " + e.errores);
             tvResumen.setText(e.resumen);
             byte[] p = e.portada;

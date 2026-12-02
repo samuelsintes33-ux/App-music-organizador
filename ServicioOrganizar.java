@@ -106,6 +106,41 @@ public class ServicioOrganizar extends Service {
                     PUNTAJE_MINIMO, cache, new Buscador.RedHttp());
             Organizador.Motor motor = new Organizador.Motor() {
                 @Override
+                public Organizador.Analisis analizarTexto(File f) throws Exception {
+                    android.media.MediaMetadataRetriever mr = new android.media.MediaMetadataRetriever();
+                    Organizador.Analisis a = new Organizador.Analisis();
+                    String titulo = null, artista = null;
+                    try {
+                        mr.setDataSource(f.getAbsolutePath());
+                        String d = mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+                        if (d != null) {
+                            a.duracionSeg = (int) Math.round(Long.parseLong(d) / 1000.0);
+                        }
+                        titulo = mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE);
+                        artista = mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST);
+                    } catch (Exception e) {
+                        throw new Organizador.ErrorArchivo(String.valueOf(e.getMessage()));
+                    } finally {
+                        try {
+                            mr.release();
+                        } catch (Exception ignorada) {
+                        }
+                    }
+                    if (a.duracionSeg < 40) {
+                        return a;
+                    }
+                    String n = f.getName();
+                    int punto = n.lastIndexOf('.');
+                    String sinExt = punto > 0 ? n.substring(0, punto) : n;
+                    a.datos = buscador.buscarPorTexto(a.duracionSeg, titulo, artista, sinExt);
+                    if (a.datos == null) {
+                        a.datos = buscador.buscarPorTextoAmplio(a.duracionSeg, sinExt);
+                    }
+                    a.porTexto = a.datos != null;
+                    return a;
+                }
+
+                @Override
                 public Organizador.Analisis analizar(File f) throws Exception {
                     Huella.Resultado h;
                     try {
